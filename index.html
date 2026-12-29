@@ -193,6 +193,30 @@ button.btn:disabled { opacity: .45; cursor: default; }
 .dimOverlay .dimSub { font-size: 20px; color: #333d1c; font-variant-numeric: tabular-nums; }
 .dimOverlay .dimHint { position: absolute; bottom: 34px; font-size: 12px; color: #2a3018; letter-spacing: .5px; }
 
+.pauseBtn { background: var(--warn); color: #1a1206; margin-top: 8px; }
+.pauseBtn.resume { background: var(--ok); color: #06170d; }
+.leanTop .side.paused { color: var(--warn); }
+
+/* ---------- recorrer la vuelta ---------- */
+.scrub { margin-top: 12px; }
+.scrub input[type=range] {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 46px;
+  background: transparent; margin: 0; display: block;
+}
+.scrub input[type=range]::-webkit-slider-runnable-track {
+  height: 10px; background: var(--panel2); border-radius: 5px; border: 1px solid var(--line);
+}
+.scrub input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 36px; height: 36px; margin-top: -14px; border-radius: 50%;
+  background: var(--acc); border: 3px solid #0b0f13;
+  box-shadow: 0 0 0 1px var(--line), 0 2px 8px rgba(0,0,0,.5);
+}
+.scrub input[type=range]::-moz-range-track { height: 10px; background: var(--panel2); border-radius: 5px; }
+.scrub input[type=range]::-moz-range-thumb { width: 34px; height: 34px; border-radius: 50%; background: var(--acc); border: 3px solid #0b0f13; }
+.scrubInfo { text-align: center; font-size: 13px; color: var(--dim); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.scrubInfo b { color: var(--txt); font-size: 14.5px; }
+
 </style>
 </head>
 <body>
@@ -214,6 +238,10 @@ button.btn:disabled { opacity: .45; cursor: default; }
     <div id="warnVis" class="banner warn hidden">
       <b>Aviso:</b> la pantalla se apagó o la app pasó a segundo plano. Chrome deja de leer
       los sensores y el GPS en ese momento, así que la vuelta puede tener huecos.
+    </div>
+    <div id="warnGps" class="banner warn hidden">
+      <b>Grabando sin GPS.</b> Se guardan el tiempo y los ángulos, pero no el recorrido ni el mapa.
+      Suele ser que aún no ha cogido señal: al aire libre tarda unos segundos.
     </div>
     <div id="warnCal" class="banner warn hidden">
       <b>Falta calibrar.</b> Entra en «Calibrar» y haz las dos medidas. Sin ellas el cero y el
@@ -275,6 +303,7 @@ button.btn:disabled { opacity: .45; cursor: default; }
       activo. Quita el ahorro de batería para Chrome o mantén la pantalla encendida a mano.
     </div>
 
+    <button class="bigBtn pauseBtn hidden" id="btnPause">❚❚  Pausa</button>
     <button class="bigBtn" id="btnStart">Empezar vuelta</button>
     <button class="btn ghost" id="btnDim" style="width:100%;margin-top:8px">☾  Atenuar la pantalla (sigue grabando)</button>
     <div class="tiny" id="recInfo" style="margin-top:9px;text-align:center;min-height:15px"></div>
@@ -282,6 +311,7 @@ button.btn:disabled { opacity: .45; cursor: default; }
     <div class="card" style="margin-top:12px">
       <h2>Grabación y pantalla</h2>
       <div class="muted" id="recGuide"></div>
+      <button class="btn ghost hidden" id="btnBg" style="margin-top:10px;width:100%">Ajustes de batería de Android</button>
     </div>
 
     <div class="card">
@@ -395,6 +425,10 @@ button.btn:disabled { opacity: .45; cursor: default; }
       <h2>Por el camino</h2>
       <div class="tiny" style="margin-bottom:2px">Inclinación (verde) y velocidad (gris) a lo largo de la vuelta.</div>
       <div class="chartBox"><canvas id="chartCanvas"></canvas></div>
+      <div class="scrub">
+        <input type="range" id="scrub" min="0" max="0" value="0" step="1" aria-label="Recorrer la vuelta">
+        <div class="scrubInfo" id="scrubInfo">Mueve el dedo para recorrer la vuelta</div>
+      </div>
     </div>
     <div class="card">
       <h2>Tiempo por ángulo</h2>
@@ -542,7 +576,7 @@ var S = {
   sensorsOk: false, gpsOk: false, lastOrientT: 0, lastMotionT: 0,
   wakeLock: null, hiddenDuring: false, maxL: 0, maxR: 0,
   bands: [0, 0, 0, 0, 0], movingT: 0, stopT: 0,
-  curRide: null, sim: false
+  curRide: null, sim: false, paused: false, pausedTotal: 0, pauseStart: 0
 };
 
 function $(id) { return document.getElementById(id); }
@@ -696,6 +730,10 @@ function onFix(pos) {
   }
   if (c.heading !== null && !isNaN(c.heading)) S.heading = c.heading;
 
+  if (S.recording && S.ride && S.paused) {
+    S.lastFix = { lat: c.latitude, lon: c.longitude, t: t };
+    return;
+  }
   if (S.recording && S.ride) {
     var pt = [t, c.latitude, c.longitude, Math.round(S.speedS * 10) / 10, Math.round(S.leanS * 10) / 10];
     var ok = true;
@@ -729,13 +767,13 @@ function startRide() {
     if (res === 'denied') showSensWarn('El navegador ha denegado el acceso a los sensores de movimiento.');
   });
   S.recording = true;
+  S.paused = false; S.pausedTotal = 0; S.pauseStart = 0;
   S.ride = { id: 'r' + Date.now(), start: Date.now(), end: 0, pts: [], dist: 0, bands: [0, 0, 0, 0, 0] };
   S.maxL = 0; S.maxR = 0; S.bands = S.ride.bands;
   S.lastFix = null; S.hiddenDuring = false;
   startGps();
   keepAwake();
-  $('btnStart').textContent = 'Terminar vuelta';
-  $('btnStart').classList.add('stop');
+  setRecUI(true, false);
   $('warnVis').classList.add('hidden');
   $('recInfo').textContent = 'Grabando. La pantalla debe quedarse encendida.';
   document.addEventListener('visibilitychange', onVis);
@@ -749,8 +787,7 @@ function stopRide() {
   r.maxL = S.maxL; r.maxR = S.maxR;
   r.bands = S.bands;
   S.ride = null;
-  $('btnStart').textContent = 'Empezar vuelta';
-  $('btnStart').classList.remove('stop');
+  setRecUI(false, false);
   $('recInfo').textContent = '';
   document.removeEventListener('visibilitychange', onVis);
   releaseAwake();
@@ -764,6 +801,28 @@ function stopRide() {
   } else {
     $('recInfo').textContent = 'Vuelta descartada: casi no hubo datos (¿GPS o pantalla apagada?).';
   }
+}
+
+function setRecUI(rec, paused) {
+  $('btnStart').textContent = rec ? 'Terminar vuelta' : 'Empezar vuelta';
+  $('btnStart').classList.toggle('stop', rec);
+  $('btnPause').classList.toggle('hidden', !rec);
+  $('btnPause').textContent = paused ? '▶  Seguir' : '❚❚  Pausa';
+  $('btnPause').classList.toggle('resume', !!paused);
+}
+
+function togglePause() {
+  if (!S.recording) return;
+  if (S.paused) {
+    S.pausedTotal += Date.now() - S.pauseStart;
+    S.paused = false;
+    S.pauseStart = 0;
+  } else {
+    S.paused = true;
+    S.pauseStart = Date.now();
+  }
+  S.lastFix = null;          /* el trecho en pausa no cuenta */
+  setRecUI(true, S.paused);
 }
 
 function onVis() {
@@ -827,7 +886,8 @@ function updateLive() {
   var lean = S.leanS, a = Math.abs(lean);
   var num = $('leanNum');
   num.innerHTML = Math.round(a) + '<small>°</small>';
-  $('leanSide').textContent = a < 1.5 ? 'recto' : (lean > 0 ? 'derecha' : 'izquierda');
+  $('leanSide').textContent = S.paused ? 'en pausa' : (a < 1.5 ? 'recto' : (lean > 0 ? 'derecha' : 'izquierda'));
+  $('leanSide').classList.toggle('paused', !!S.paused);
   var col = a < 20 ? '#c8f24a' : a < 32 ? '#4ac8f2' : a < 42 ? '#f2b84a' : '#f2604a';
   num.style.color = col;
   $('bikeG').setAttribute('transform', 'translate(150,222) rotate(' + lean.toFixed(2) + ') scale(1.15)');
@@ -838,7 +898,7 @@ function updateLive() {
 
   $('roSpeed').innerHTML = Math.round(S.speedS) + '<small> km/h</small>';
   var t0 = S.ride ? S.ride.start : null;
-  var tt = t0 ? (Date.now() - t0) / 1000 : 0;
+  var tt = t0 ? (Date.now() - t0 - S.pausedTotal - (S.paused ? Date.now() - S.pauseStart : 0)) / 1000 : 0;
   $('roSub').textContent = fmtTime(tt) + ' · ' + fmtKm(S.ride ? S.ride.dist : 0) + ' km';
   $('roMaxL').innerHTML = Math.round(Math.abs(S.maxL)) + '<small>°</small>';
   $('roMaxR').innerHTML = Math.round(Math.abs(S.maxR)) + '<small>°</small>';
@@ -968,8 +1028,39 @@ function openRide(r, justFinished) {
   showView('vuelta');
   MAP.ride = r;
   MAP.sel = null;
-  $('pointInfo').textContent = 'Toca el recorrido para ver la velocidad y la inclinación en ese punto.';
+  var sc = $('scrub');
+  sc.max = Math.max(0, (r.pts ? r.pts.length : 1) - 1);
+  sc.value = 0;
+  $('scrubInfo').textContent = 'Mueve el dedo para recorrer la vuelta';
+  $('pointInfo').textContent = 'Toca el recorrido o mueve la barra para ver la velocidad y la inclinación en cada punto.';
   setTimeout(function () { mapFit(); }, 30);
+}
+
+/* Mueve el punto seleccionado por la vuelta: mapa, grafica y datos a la vez. */
+function scrubTo(i) {
+  var r = MAP.ride;
+  if (!r || !r.pts || !r.pts.length) return;
+  i = Math.max(0, Math.min(r.pts.length - 1, i));
+  MAP.sel = i;
+  var p = r.pts[i];
+  var secs = (p[0] - r.start) / 1000;
+  var ab = Math.abs(p[4]);
+  var txt = '<b>' + fmtTime(secs) + '</b> · ' + Math.round(p[3]) + ' km/h · ' +
+    Math.round(ab) + '°' + (ab < 2 ? '' : (p[4] > 0 ? ' derecha' : ' izquierda'));
+  $('scrubInfo').innerHTML = txt;
+  $('pointInfo').innerHTML = txt;
+  if (p[1] || p[2]) {
+    var s = ptScreen(p);
+    if (s.x < MAP.w * 0.28 || s.x > MAP.w * 0.72 || s.y < MAP.h * 0.28 || s.y > MAP.h * 0.72) {
+      MAP.cLat = p[1]; MAP.cLon = p[2];
+      mapRender();
+    } else {
+      drawMap();
+    }
+  } else {
+    drawMap();
+  }
+  drawChart();
 }
 
 function renderBands(r) {
@@ -1147,6 +1238,8 @@ function mapPick(ev) {
   });
   if (best < 0) return;
   MAP.sel = best;
+  var sc = document.getElementById('scrub');
+  if (sc) sc.value = best;
   var p = r.pts[best];
   var secs = (p[0] - r.start) / 1000;
   $('pointInfo').innerHTML = '<b>' + fmtTime(secs) + '</b> · ' + Math.round(p[3]) + ' km/h · ' +
@@ -1194,6 +1287,19 @@ function drawChart() {
     j ? ctx.lineTo(x2, y2) : ctx.moveTo(x2, y2);
   }
   ctx.strokeStyle = '#c8f24a'; ctx.lineWidth = 1.8; ctx.stroke();
+
+  if (MAP.sel !== null) {
+    var si = Math.round(MAP.sel / step);
+    if (si >= 0 && si < n) {
+      var sx = pad + (w - 2 * pad) * si / (n - 1);
+      ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, h);
+      ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1.5; ctx.stroke();
+      var sy = h / 2 - (h / 2 - pad) * Math.max(-1, Math.min(1, P[si][4] / 45));
+      ctx.beginPath(); ctx.arc(sx, sy, 4, 0, 6.2832);
+      ctx.fillStyle = '#c8f24a'; ctx.fill();
+      ctx.strokeStyle = '#0b0f13'; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+  }
 
   ctx.fillStyle = '#93a3b0'; ctx.font = '10px sans-serif';
   ctx.fillText('0°', 2, h / 2 - 3);
@@ -1253,6 +1359,7 @@ function init() {
   requestAnimationFrame(updateLive);
 
   $('btnStart').onclick = startRide;
+  $('btnPause').onclick = togglePause;
   $('btnZero').onclick = takeZero;
   $('btnSide').onclick = takeSide;
   $('btnInvert').onclick = invertCal;
@@ -1269,6 +1376,7 @@ function init() {
     };
   });
   $('btnDemo').onclick = function () { openRide(demoRide(), false); };
+  $('scrub').oninput = function () { scrubTo(parseInt(this.value, 10)); };
   $('btnDim').onclick = function () { dimOn(); };
   $('dimOverlay').onclick = function () { dimOff(); };
   $('zIn').onclick = function () { MAP.z = Math.min(18, MAP.z + 1); mapRender(); };
@@ -1399,6 +1507,224 @@ var LIMITS =
   'sensores y GPS. Hay que llevarla abierta y con la pantalla encendida.</p>';
 
 init();
+
+/* ================= MODO APP ANDROID (WebView + servicio nativo) ================= */
+(function () {
+  if (!(window.Android && window.Android.isNative && window.Android.isNative())) return;
+  var N = window.Android;
+  var origUpdateLive = updateLive;
+  var origOpenRide = openRide;
+  var lastRec = null;
+  var lastPaused = false;
+  var staleGps = 0;
+
+  function bandsFromPts(r) {
+    var b = [0, 0, 0, 0, 0];
+    for (var i = 1; i < r.pts.length; i++) {
+      var dt = (r.pts[i][0] - r.pts[i - 1][0]) / 1000;
+      if (!(dt > 0 && dt < 30)) continue;
+      var a = Math.abs(r.pts[i][4]);
+      b[a < 10 ? 0 : a < 20 ? 1 : a < 30 ? 2 : a < 40 ? 3 : 4] += dt;
+    }
+    return b;
+  }
+
+  function pull() {
+    var s;
+    try { s = N.live().split('|'); } catch (e) { return; }
+    S.leanS = parseFloat(s[0]) || 0;
+    S.speedS = parseFloat(s[1]) || 0;
+    var dist = parseFloat(s[2]) || 0;
+    var el = parseInt(s[3], 10) || 0;
+    var rec = s[4] === '1';
+    var paused = s[11] === '1';
+    S.maxL = parseFloat(s[5]) || 0;
+    S.maxR = parseFloat(s[6]) || 0;
+    S.sensorOk = s[8] === '1';
+    S.gpsOk = s[9] === '1';
+    S.recording = rec;
+    S.paused = paused;
+    S.pausedTotal = 0;
+    S.pauseStart = paused ? Date.now() : 0;
+    S.ride = rec ? { start: Date.now() - el * 1000, dist: dist, pts: { length: parseInt(s[7], 10) || 0 } } : null;
+    setSensorState(S.sensorOk);
+    setGpsState(S.gpsOk ? 'on' : 'wait', S.gpsOk ? 'GPS' : 'GPS…');
+    if (rec && !S.gpsOk) { staleGps++; } else { staleGps = 0; }
+    $('warnGps').classList.toggle('hidden', !(rec && staleGps > 10));
+    if (rec !== lastRec || paused !== lastPaused) {
+      lastRec = rec; lastPaused = paused;
+      setRecUI(rec, paused);
+      $('recInfo').textContent = rec ? (paused ? 'En pausa: el reloj y la distancia están parados.'
+        : 'Grabando en la app: sigue con la pantalla apagada.') : '';
+    }
+    if ($('view-calibrar').classList.contains('active')) {
+      $('calLive').textContent = (S.cal ? fmtNum(S.leanS, 1) + '°' : 'sin calibrar') +
+        (Math.abs(S.leanS) > 1.5 ? (S.leanS > 0 ? ' (derecha)' : ' (izquierda)') : '');
+      try { $('calGrav').textContent = N.grav(); } catch (e) {}
+    }
+  }
+
+  updateLive = function () { pull(); origUpdateLive(); };
+
+  startGps = function () {};
+  keepAwake = function () {};
+  releaseAwake = function () {};
+  watchSensors = function () { $('warnSens').classList.add('hidden'); };
+  try { clearInterval(sensorWatchTimer); } catch (e) {}
+  $('warnSens').classList.add('hidden');
+  requestMotionPermission = function () { return Promise.resolve('granted'); };
+
+  togglePause = function () {
+    if (!S.recording) return;
+    if (S.paused) N.resume(); else N.pause();
+  };
+
+  startRide = function () {
+    if (S.recording) { stopRide(); return; }
+    var r = N.start();
+    if (r === 'noperm') {
+      showSensWarn('Falta el permiso de ubicación. Acéptalo cuando lo pida Android; sin él no hay GPS ni grabación.');
+      return;
+    }
+    S.recording = true;
+    lastRec = null; lastPaused = false;
+  };
+
+  stopRide = function () {
+    var id = N.stop();
+    S.recording = false;
+    lastRec = null; lastPaused = false;
+    setRecUI(false, false);
+    setTimeout(function () {
+      renderHistory();
+      var j = null;
+      try { j = JSON.parse(N.ride(id)); } catch (e) {}
+      if (j) openRide(j, true);
+      else $('recInfo').textContent = 'Vuelta muy corta: no se ha guardado.';
+    }, 1200);
+  };
+
+  takeZero = function () {
+    var r = N.calZero();
+    if (r === '1' || r === 'nosvc') alert('Todavía no hay datos del sensor. Espera un segundo y vuelve a probar.');
+    updateCalUI();
+  };
+  takeSide = function () {
+    var r = N.calSide();
+    if (r === '3') alert('Primero toma el cero con la moto recta.');
+    else if (r === '2') alert('Casi no noto inclinación. Apoya la moto en la pata de cabra y vuelve a pulsar.');
+    else if (r === '1' || r === 'nosvc') alert('Todavía no hay datos del sensor.');
+    updateCalUI();
+  };
+  invertCal = function () { N.calInvert(); updateCalUI(); };
+  resetCal = function () { N.calReset(); updateCalUI(); };
+
+  updateCalUI = function () {
+    var m = 'none';
+    try { m = N.calInfo(); } catch (e) {}
+    S.cal = (m === 'none') ? null : { mode: m };
+    var done1 = m !== 'none', done2 = m === 'pata';
+    $('n1').textContent = done1 ? '✓' : '1';
+    $('n2').textContent = done2 ? '✓' : '2';
+    $('n3').textContent = (done1 && done2) ? '✓' : '3';
+    $('step1').className = 'step' + (done1 ? ' done' : '');
+    $('step2').className = 'step' + (done2 ? ' done' : '');
+    $('step3').className = 'step' + (done1 && done2 ? ' done' : '');
+    $('calState').textContent = done1
+      ? (done2 ? 'Calibrada: cero y lados tomados con el teléfono montado.'
+               : 'Calibrada solo con el cero. Los lados son una suposición (mira que no salgan cambiados).')
+      : 'Sin calibrar.';
+    $('warnCal').classList.toggle('hidden', done1);
+  };
+
+  renderHistory = function () {
+    var list = [];
+    try { list = JSON.parse(N.rides()); } catch (e) {}
+    var box = $('rideList');
+    $('histEmpty').classList.toggle('hidden', list.length > 0);
+    box.innerHTML = '';
+    list.forEach(function (r) {
+      var d = document.createElement('div');
+      d.className = 'ride';
+      var secs = (r.end - r.start) / 1000;
+      var maxA = Math.max(Math.abs(r.maxL || 0), Math.abs(r.maxR || 0));
+      d.innerHTML = '<div class="d"><b>' + rideDate(r.start) + '</b>' +
+        '<div class="s">' + fmtKm(r.dist) + ' km · ' + fmtTime(secs) + '</div></div>' +
+        '<div class="g">' + Math.round(maxA) + '°</div>';
+      d.onclick = function () { openRide(r.id, false); };
+      box.appendChild(d);
+    });
+  };
+
+  openRide = function (r, justFinished) {
+    if (typeof r === 'string') {
+      var raw = '';
+      try { raw = N.ride(r); } catch (e) { raw = ''; }
+      try { r = JSON.parse(raw); } catch (e) {
+        r = null;
+        alert('No he podido abrir esta vuelta (' + e.message + ').');
+      }
+      if (!r && !raw) alert('No encuentro el archivo de esta vuelta.');
+    }
+    if (!r) return;
+    if (!r.pts) r.pts = [];
+    if (!r.bands) r.bands = bandsFromPts(r);
+    var hasGps = false;
+    for (var i = 0; i < r.pts.length; i++) {
+      if (Math.abs(r.pts[i][1]) > 0.0005 || Math.abs(r.pts[i][2]) > 0.0005) { hasGps = true; break; }
+    }
+    origOpenRide(r, justFinished);
+    if (!hasGps) {
+      var box = document.getElementById('mapBox');
+      var leg = document.getElementById('mapLegend');
+      var info = document.getElementById('pointInfo');
+      var seg = document.querySelector('#view-vuelta .seg');
+      if (box) box.classList.add('hidden');
+      if (leg) leg.classList.add('hidden');
+      if (seg) seg.classList.add('hidden');
+      if (info) info.textContent = 'Esta vuelta no tiene recorrido: el GPS no dio ningún punto. ' +
+        'Se guardaron el tiempo, la velocidad y los ángulos.';
+    }
+    if (r.demo) return;
+    $('btnCsv').onclick = function () {
+      var res = N.share(r.id);
+      if (res === 'error' || res === 'no') alert('No he podido preparar el CSV.');
+    };
+    $('btnDel').onclick = function () {
+      if (!confirm('¿Borrar esta vuelta? No se puede deshacer.')) return;
+      N.del(r.id);
+      renderHistory();
+      showView('historial');
+    };
+  };
+
+  window.onNativeResume = function () { renderHistory(); };
+
+  /* textos propios de la app instalada */
+  REC_GUIDE =
+    '<p style="margin:0 0 8px"><b>Esta app sí graba con la pantalla apagada.</b> Lleva un ' +
+    'servicio en primer plano: aunque apagues la pantalla o abras la música, sigue leyendo los ' +
+    'sensores y el GPS. Lo verás en la notificación «Inclinómetro · grabando», con el ángulo, la ' +
+    'velocidad y un botón «Terminar».</p>' +
+    '<p style="margin:0 0 8px">Para que no la mate el ahorro de energía del móvil, en Realme/ColorOS ' +
+    'conviene darle permiso de <b>inicio automático</b> y quitarle la <b>optimización de batería</b> ' +
+    '(Ajustes › Aplicaciones › Inclinómetro › Batería › Sin restricciones).</p>' +
+    '<p style="margin:0">Mientras la pantalla esté encendida puedes usar el botón «Atenuar la ' +
+    'pantalla» para gastar menos.</p>';
+
+  $('recGuide').innerHTML = REC_GUIDE;
+  updateCalUI();
+  renderHistory();
+  $('btnStart').onclick = function () { startRide(); };
+  $('btnPause').onclick = function () { togglePause(); };
+  $('btnZero').onclick = function () { takeZero(); };
+  $('btnSide').onclick = function () { takeSide(); };
+  $('btnInvert').onclick = function () { invertCal(); };
+  $('btnResetCal').onclick = function () { resetCal(); };
+  $('warnLock').classList.add('hidden');
+  var b = document.getElementById('btnBg');
+  if (b) { b.classList.remove('hidden'); b.onclick = function () { N.batteryHelp(); }; }
+})();
 
 </script>
 </body>
