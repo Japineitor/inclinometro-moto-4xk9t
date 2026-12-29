@@ -183,6 +183,16 @@ button.btn:disabled { opacity: .45; cursor: default; }
 
 .hidden { display: none !important; }
 
+/* ---------- pantalla atenuada ---------- */
+.dimOverlay {
+  position: fixed; inset: 0; z-index: 90; background: #000;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+}
+.dimOverlay .dimNum { font-size: 92px; font-weight: 700; letter-spacing: -4px; color: #4c5f18; line-height: 1; font-variant-numeric: tabular-nums; }
+.dimOverlay .dimNum small { font-size: 30px; color: #3a4a12; }
+.dimOverlay .dimSub { font-size: 20px; color: #333d1c; font-variant-numeric: tabular-nums; }
+.dimOverlay .dimHint { position: absolute; bottom: 34px; font-size: 12px; color: #2a3018; letter-spacing: .5px; }
+
 </style>
 </head>
 <body>
@@ -260,10 +270,21 @@ button.btn:disabled { opacity: .45; cursor: default; }
       <div class="maxBox"><span class="k">MÁX. DER.</span><span class="v" id="roMaxR">0<small>°</small></span></div>
     </div>
 
+    <div id="warnLock" class="banner warn hidden" style="margin-top:12px">
+      <b>La pantalla puede apagarse sola.</b> Chrome no me deja impedirlo con el ahorro de batería
+      activo. Quita el ahorro de batería para Chrome o mantén la pantalla encendida a mano.
+    </div>
+
     <button class="bigBtn" id="btnStart">Empezar vuelta</button>
+    <button class="btn ghost" id="btnDim" style="width:100%;margin-top:8px">☾  Atenuar la pantalla (sigue grabando)</button>
     <div class="tiny" id="recInfo" style="margin-top:9px;text-align:center;min-height:15px"></div>
 
     <div class="card" style="margin-top:12px">
+      <h2>Grabación y pantalla</h2>
+      <div class="muted" id="recGuide"></div>
+    </div>
+
+    <div class="card">
       <h2>Cómo montarlo</h2>
       <div class="muted" id="mountTips"></div>
     </div>
@@ -380,6 +401,12 @@ button.btn:disabled { opacity: .45; cursor: default; }
       <div class="bands" id="bandList"></div>
     </div>
   </section>
+
+  <div id="dimOverlay" class="dimOverlay hidden">
+    <div class="dimNum"><span id="dimNum">0</span><small>°</small></div>
+    <div class="dimSub" id="dimSub">0 km/h · 0:00</div>
+    <div class="dimHint">toca la pantalla para volver</div>
+  </div>
 
   <nav>
     <button data-view="rodar" class="active"><span class="ico">◎</span>Rodar</button>
@@ -747,9 +774,24 @@ function onVis() {
   }
 }
 function keepAwake() {
-  if ('wakeLock' in navigator) {
-    navigator.wakeLock.request('screen').then(function (l) { S.wakeLock = l; }).catch(function () {});
-  }
+  if (!('wakeLock' in navigator)) { $('warnLock').classList.remove('hidden'); return; }
+  navigator.wakeLock.request('screen').then(function (l) {
+    S.wakeLock = l;
+    $('warnLock').classList.add('hidden');
+    l.addEventListener('release', function () { if (S.recording && !document.hidden) $('warnLock').classList.remove('hidden'); });
+  }).catch(function () {
+    if (S.recording) $('warnLock').classList.remove('hidden');
+  });
+}
+
+/* pantalla atenuada: sigue en primer plano, así que los sensores y el GPS siguen */
+function dimOn() {
+  S.dim = true;
+  $('dimOverlay').classList.remove('hidden');
+}
+function dimOff() {
+  S.dim = false;
+  $('dimOverlay').classList.add('hidden');
 }
 function releaseAwake() {
   if (S.wakeLock) { try { S.wakeLock.release(); } catch (e) {} S.wakeLock = null; }
@@ -803,6 +845,11 @@ function updateLive() {
   if (S.recording && S.ride) {
     var n = S.ride.pts.length;
     if (n % 4 === 0) $('recInfo').textContent = 'Grabando · ' + fmtKm(S.ride.dist) + ' km · ' + n + ' puntos';
+  }
+  if (S.dim) {
+    $('dimNum').textContent = Math.round(a);
+    $('dimSub').textContent = Math.round(S.speedS) + ' km/h · ' +
+      fmtTime(S.ride ? (Date.now() - S.ride.start) / 1000 : 0);
   }
   requestAnimationFrame(updateLive);
 }
@@ -1222,6 +1269,8 @@ function init() {
     };
   });
   $('btnDemo').onclick = function () { openRide(demoRide(), false); };
+  $('btnDim').onclick = function () { dimOn(); };
+  $('dimOverlay').onclick = function () { dimOff(); };
   $('zIn').onclick = function () { MAP.z = Math.min(18, MAP.z + 1); mapRender(); };
   $('zOut').onclick = function () { MAP.z = Math.max(4, MAP.z - 1); mapRender(); };
   $('zFit').onclick = mapFit;
@@ -1263,6 +1312,7 @@ function init() {
     else if (S.watchId === null) startGps();
   });
 
+  $('recGuide').innerHTML = REC_GUIDE;
   $('mountTips').innerHTML = MOUNT_TIPS;
   $('mountGuide').innerHTML = MOUNT_GUIDE;
   $('limitsNote').innerHTML = LIMITS;
@@ -1306,6 +1356,20 @@ function startSim() {
     if (mstop && tick >= parseInt(mstop[1], 10)) stopRide();
   }, 1000);
 }
+
+var REC_GUIDE =
+  '<p style="margin:0 0 8px"><b>Con la pantalla encendida y esta app delante, graba bien.</b> ' +
+  'El teléfono puede estar en el soporte con la pantalla casi a oscuras: el botón «Atenuar la ' +
+  'pantalla» la deja en negro con solo el ángulo, y así gasta mucha menos batería sin dejar de ' +
+  'grabar.</p>' +
+  '<p style="margin:0 0 8px"><b>Con la pantalla apagada no graba.</b> Chrome deja de leer los ' +
+  'sensores de movimiento y el GPS en cuanto se apaga la pantalla o la app deja de estar delante. ' +
+  'No es una limitación mía: una página web no puede seguir grabando en segundo plano.</p>' +
+  '<p style="margin:0 0 8px"><b>Si abres otra app (música, mapas…) delante, deja de leer la ' +
+  'inclinación</b>, y el GPS puede quedar a medias. La música sí sigue sonando si la pones antes ' +
+  'y vuelves a esta app: el reproductor continúa en segundo plano.</p>' +
+  '<p style="margin:0">Si quieres música y grabación a la vez, prueba a poner Chrome y la música ' +
+  'en pantalla dividida: así esta app sigue visible y sigue grabando.</p>';
 
 var MOUNT_TIPS =
   '<b>Soporte rígido, en el manillar o la tija.</b> Nada de ventosas ni de pinzas blandas: si el ' +
