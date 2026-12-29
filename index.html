@@ -1071,6 +1071,11 @@ function openRide(r, justFinished) {
     note.innerHTML = r.noGps
       ? 'Esta vuelta se grabó sin GPS, así que no sé a qué velocidad ibas: aquí cuentan todas las muestras, también las de parado.'
       : 'Los máximos cuentan solo las muestras por encima de 10 km/h (parado, pata de cabra o andando con la moto no suman).';
+    var noFix = 0;
+    for (var q = 0; q < r.pts.length; q++) if (!spdKnown(r.pts[q])) noFix++;
+    if (!r.noGps && noFix > 0) {
+      note.innerHTML += ' ' + fmtTime(noFix) + ' de esta vuelta se grabaron sin GPS: esos puntos no salen en el mapa ni cuentan para los máximos.';
+    }
   }
   var bnote = $('bandNote');
   if (bnote) {
@@ -1110,10 +1115,11 @@ function scrubTo(i) {
   var secs = (p[0] - r.start) / 1000;
   var ab = Math.abs(p[4]);
   var txt = '<b>' + fmtTime(secs) + '</b> · ' + Math.round(p[3]) + ' km/h · ' +
-    Math.round(ab) + '°' + (ab < 2 ? '' : (p[4] > 0 ? ' derecha' : ' izquierda'));
+    Math.round(ab) + '°' + (ab < 2 ? '' : (p[4] > 0 ? ' derecha' : ' izquierda')) +
+    (spdKnown(p) ? '' : ' · sin GPS');
   $('scrubInfo').innerHTML = txt;
   $('pointInfo').innerHTML = txt;
-  if (p[1] || p[2]) {
+  if (spdKnown(p)) {
     var s = ptScreen(p);
     if (s.x < MAP.w * 0.28 || s.x > MAP.w * 0.72 || s.y < MAP.h * 0.28 || s.y > MAP.h * 0.72) {
       MAP.cLat = p[1]; MAP.cLon = p[2];
@@ -1161,11 +1167,14 @@ function mapFit() {
   var rect = box.getBoundingClientRect();
   MAP.w = rect.width; MAP.h = rect.height;
   if (!r || !r.pts.length) return;
-  var minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+  var minLat = 90, maxLat = -90, minLon = 180, maxLon = -180, any = false;
   r.pts.forEach(function (p) {
+    if (!spdKnown(p)) return;            /* sin GPS no hay sitio en el mapa */
+    any = true;
     if (p[1] < minLat) minLat = p[1]; if (p[1] > maxLat) maxLat = p[1];
     if (p[2] < minLon) minLon = p[2]; if (p[2] > maxLon) maxLon = p[2];
   });
+  if (!any) return;
   MAP.cLat = (minLat + maxLat) / 2; MAP.cLon = (minLon + maxLon) / 2;
   var z = 18;
   for (; z > 4; z--) {
@@ -1227,6 +1236,7 @@ function drawMap() {
   var r = MAP.ride;
   if (!r || !r.pts.length) return;
   var pts = r.pts.map(ptScreen);
+  var fix = r.pts.map(spdKnown);
 
   var sp = r.pts.map(function (p) { return p[3]; }).sort(function (a, b) { return a - b; });
   var lo = sp[Math.floor(sp.length * 0.05)] || 0, hi = sp[Math.floor(sp.length * 0.95)] || 1;
@@ -1234,6 +1244,7 @@ function drawMap() {
 
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   for (var i = 1; i < pts.length; i++) {
+    if (!fix[i] || !fix[i - 1]) continue;   /* los tramos sin GPS no se dibujan */
     ctx.beginPath();
     ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
     ctx.lineTo(pts[i].x, pts[i].y);
@@ -1252,6 +1263,7 @@ function drawMap() {
   /* puntos de inclinación fuerte */
   if (MAP.mode === 'lean') {
     r.pts.forEach(function (p, i) {
+      if (!fix[i]) return;
       if (Math.abs(p[4]) < 20) return;
       ctx.beginPath();
       ctx.arc(pts[i].x, pts[i].y, 1.5 + Math.abs(p[4]) / 18, 0, 6.2832);
@@ -1259,12 +1271,14 @@ function drawMap() {
       ctx.fill();
     });
   }
-  /* inicio y fin */
-  if (pts.length) {
-    mapDot(ctx, pts[0], '#55d68a', 6);
-    mapDot(ctx, pts[pts.length - 1], '#ffffff', 6);
+  /* inicio y fin: el primero y el último punto con GPS */
+  var i0 = -1, i1 = -1;
+  for (var k = 0; k < fix.length; k++) { if (fix[k]) { if (i0 < 0) i0 = k; i1 = k; } }
+  if (i0 >= 0) {
+    mapDot(ctx, pts[i0], '#55d68a', 6);
+    if (i1 !== i0) mapDot(ctx, pts[i1], '#ffffff', 6);
   }
-  if (MAP.sel !== null && pts[MAP.sel]) {
+  if (MAP.sel !== null && pts[MAP.sel] && fix[MAP.sel]) {
     var s = pts[MAP.sel];
     ctx.beginPath(); ctx.arc(s.x, s.y, 8, 0, 6.2832);
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.stroke();
@@ -1296,6 +1310,7 @@ function mapPick(ev) {
   var mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
   var best = -1, bd = 900;
   r.pts.forEach(function (p, i) {
+    if (!spdKnown(p)) return;
     var s = ptScreen(p);
     var d = (s.x - mx) * (s.x - mx) + (s.y - my) * (s.y - my);
     if (d < bd) { bd = d; best = i; }
